@@ -26,6 +26,8 @@ from pathlib import Path
 ALLOWED_TYPES: dict[str, tuple[str, ...]] = {
     ".csv": ("text/csv",),
     ".json": ("application/json",),
+    # Block B: newline-delimited JSON exports (one object per line).
+    ".ndjson": ("application/x-ndjson", "application/json"),
     ".xlsx": ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",),
     ".parquet": ("application/vnd.apache.parquet", "application/octet-stream"),
 }
@@ -75,7 +77,7 @@ def sniff_content(path: Path, ext: str) -> None:
 
     if ext == ".csv":
         _sniff_text_csv(head)
-    elif ext == ".json":
+    elif ext in (".json", ".ndjson"):
         _sniff_json(head)
     elif ext == ".xlsx":
         if not head.startswith(_ZIP_MAGIC):
@@ -92,16 +94,24 @@ def sniff_content(path: Path, ext: str) -> None:
 
 
 def _sniff_text_csv(head: bytes) -> None:
-    # CSV is plain text: must decode as UTF-8 and contain no NUL bytes (binary
-    # formats such as PNG/GIF/JPEG/ZIP all carry NULs in their first bytes).
+    # CSV is plain text: no NUL bytes (binary formats such as PNG/GIF/JPEG/ZIP
+    # all carry NULs in their first bytes), no binary container signature, and
+    # no more than a trace of non-printable control bytes.
+    #
+    # It deliberately does NOT require UTF-8: Block B accepts latin-1 /
+    # Windows-1252 exports and records the detected encoding on the normalized
+    # view, so a strict UTF-8 gate here would reject files the normalizer reads
+    # correctly (and report a latin-1 CSV as "not text").
     if b"\x00" in head:
         raise ValidationError("file content is not text (NUL bytes found); expected a CSV")
     if head.startswith(_ZIP_MAGIC) or head.startswith(_PARQUET_MAGIC):
         raise ValidationError("file content is not a CSV (binary container signature found)")
-    try:
-        head.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise ValidationError("file content is not valid UTF-8 text; expected a CSV") from exc
+    text = head.decode("latin-1")  # every byte maps to a code point; cannot fail
+    control = sum(1 for ch in text if ord(ch) < 32 and ch not in "\t\r\n")
+    if control > max(1, len(text) // 100):
+        raise ValidationError(
+            "file content is not text (binary control bytes found); expected a CSV"
+        )
 
 
 def _sniff_json(head: bytes) -> None:
