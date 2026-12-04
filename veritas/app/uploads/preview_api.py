@@ -8,7 +8,8 @@ do before anything is persisted:
       in memory and returns what normalization would do: the format/encoding
       detected, fields matched to canonical names, row and column counts, issues
       and structured, human-readable validation errors. NOTHING is written —
-      no uploads row, no storage object, no audit run.
+      no uploads row, no storage object, no audit run. It requires the same
+      ``tenant_id`` UUID form field as ``POST /api/v1/uploads``.
 
   POST /api/v1/uploads/{upload_id}/accept
       The confirm step. Runs the EXISTING persisted ingest path (the same
@@ -89,25 +90,43 @@ async def preview_upload(request: Request) -> JSONResponse:
     fields = {p.name: (p.value or b"").decode("utf-8", "replace")
               for p in parts if p.value is not None}
     file_parts = [p for p in parts if p.temp_path is not None]
-    if not file_parts:
-        return _bad_request([make_error(
-            "malformed_multipart", "No file part in the upload.",
-            rule="ingest.transport", hint="Send the file as a part named 'file'.",
-        )], 400)
-    part = file_parts[0]
-    if part.name != "file":
-        return _bad_request([make_error(
-            "malformed_multipart", "The file part must be named 'file'.",
-            rule="ingest.transport",
-        )], 400)
-    if not part.filename:
-        return _bad_request([make_error(
-            "malformed_multipart", "The file part is missing a filename.",
-            rule="ingest.transport",
-        )], 400)
-
-    tmp = Path(part.temp_path)
+    # Every file part the parser spooled to disk is removed on EVERY exit path,
+    # including the early 4xx returns below — a rejected preview must not leave
+    # an orphaned temp file behind.
+    temps = [Path(p.temp_path) for p in file_parts]
     try:
+        if not file_parts:
+            return _bad_request([make_error(
+                "malformed_multipart", "No file part in the upload.",
+                rule="ingest.transport", hint="Send the file as a part named 'file'.",
+            )], 400)
+        part = file_parts[0]
+        if part.name != "file":
+            return _bad_request([make_error(
+                "malformed_multipart", "The file part must be named 'file'.",
+                rule="ingest.transport",
+            )], 400)
+        if not part.filename:
+            return _bad_request([make_error(
+                "malformed_multipart", "The file part is missing a filename.",
+                rule="ingest.transport",
+            )], 400)
+
+        # tenant_id is a required form field here too, exactly as on
+        # POST /uploads: a preview is scoped to a tenant even though it
+        # persists nothing.
+        try:
+            tenant_id = str(uuid.UUID((fields.get("tenant_id") or "").strip()))
+        except ValueError:
+            return _bad_request([make_error(
+                "missing_tenant",
+                "tenant_id must be a UUID.",
+                rule="ingest.transport",
+                hint="Send the client's tenant UUID as a form field named 'tenant_id'.",
+            )], 422)
+
+        tmp = Path(part.temp_path)
+
         try:
             ext = validation.check_type_allowlist(part.filename, part.content_type)
         except validation.ValidationError as exc:
@@ -146,6 +165,7 @@ async def preview_upload(request: Request) -> JSONResponse:
         body = {
             "preview": True,
             "persisted": False,
+            "tenant_id": tenant_id,
             "filename": part.filename,
             "format": kind,
             "standard": profile.standard,
@@ -166,7 +186,8 @@ async def preview_upload(request: Request) -> JSONResponse:
         }
         return JSONResponse(body, status_code=200)
     finally:
-        tmp.unlink(missing_ok=True)
+        for temp in temps:
+            temp.unlink(missing_ok=True)
 
 
 @router.post("/{upload_id}/accept", status_code=201)

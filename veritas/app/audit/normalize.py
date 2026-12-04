@@ -447,6 +447,11 @@ def parse(content: bytes, *, kind: str, file: str | None = None,
     (``delimiter``, ``quotechar``, ``sheet``); unknown keys are ignored so a
     profile can carry future options safely.
     """
+    # Accept the .ndjson extension's kind here too: gate 1 allows .ndjson files
+    # and the JSON parser detects newline-delimited records itself, so callers
+    # (e.g. the preview API, which derives ``kind`` from the extension) never
+    # have to know about the alias.
+    kind = _EXT_ALIASES.get(kind, kind)
     parser = _FORMAT_PARSERS.get(kind)
     if parser is None:
         raise NormalizeError(

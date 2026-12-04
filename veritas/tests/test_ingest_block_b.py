@@ -193,10 +193,13 @@ def client():
 
 
 def _preview(client, name="ledger_semicolon_latin1.csv", data=None,
-             content_type="text/csv", standard="ISO-27001"):
+             content_type="text/csv", standard="ISO-27001", tenant_id=TENANT):
+    fields = {"standard": standard}
+    if tenant_id is not None:
+        fields["tenant_id"] = tenant_id
     return client.post(
         "/api/v1/uploads/preview",
-        data={"standard": standard},
+        data=fields,
         files={"file": (name, data if data is not None else _load(name), content_type)},
     )
 
@@ -274,3 +277,49 @@ def test_accept_runs_persisted_ingest(client):
         json={"tenant_id": TENANT, "standard": "ISO-27001"},
     )
     assert again.status_code == 409
+
+
+# --- 5. review fixes ----------------------------------------------------------
+def test_ndjson_kind_is_aliased_by_normalize():
+    """The preview derives kind from the extension, so 'ndjson' must not 422."""
+    view = n.normalize(_load("ledger.ndjson"), kind="ndjson", source="ledger.ndjson")
+    assert view["row_count"] == 2
+    assert view["columns"] == ["user_id", "username", "amount"]
+    assert view["format"] == "ndjson"
+
+
+@pytestmark_db
+def test_preview_accepts_ndjson_upload(client):
+    resp = _preview(client, name="ledger.ndjson", content_type="application/x-ndjson")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["format"] == "ndjson" and body["row_count"] == 2
+
+
+@pytestmark_db
+def test_preview_requires_a_tenant_uuid(client):
+    missing = _preview(client, tenant_id=None)
+    assert missing.status_code == 422, missing.text
+    assert missing.json()["errors"][0]["code"] == "missing_tenant"
+    invalid = _preview(client, tenant_id="not-a-uuid")
+    assert invalid.status_code == 422, invalid.text
+    assert invalid.json()["errors"][0]["code"] == "missing_tenant"
+
+
+@pytestmark_db
+def test_preview_early_rejection_leaves_no_temp_files(client):
+    import tempfile
+
+    def spooled() -> set[str]:
+        return {p.name for p in Path(tempfile.gettempdir()).glob("veritas-upload-*")}
+
+    before = spooled()
+    # A file part under the wrong name is rejected before the parse step, which
+    # is exactly where the temp file used to leak.
+    resp = client.post(
+        "/api/v1/uploads/preview",
+        data={"tenant_id": TENANT, "standard": "ISO-27001"},
+        files={"attachment": ("ledger.csv", b"user_id,role\nu-1,admin\n", "text/csv")},
+    )
+    assert resp.status_code == 400, resp.text
+    assert spooled() == before

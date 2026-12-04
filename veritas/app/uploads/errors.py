@@ -36,6 +36,7 @@ CODES = (
     "unsupported_type",
     "type_mismatch",
     "malformed_multipart",
+    "missing_tenant",
     "oversized_upload",
     "not_text",
     "parse_error",

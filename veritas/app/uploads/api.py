@@ -87,16 +87,21 @@ async def create_upload(request: Request) -> JSONResponse:
         if p.value is not None
     }
     file_parts = [p for p in parts if p.temp_path is not None]
-    if not file_parts:
-        return JSONResponse({"detail": "no file part in upload"}, status_code=400)
-    part = file_parts[0]
-    if part.name != "file":
-        return JSONResponse(
-            {"detail": "file part must be named 'file'"}, status_code=400
-        )
-    tmp = Path(part.temp_path)
-
+    # Every file part the parser spooled to disk is removed on EVERY exit path,
+    # including the early 4xx returns below — a rejected upload must not leave an
+    # orphaned temp file behind. The list is mutable because gate 1 may rename the
+    # temp file (to give openpyxl the real extension).
+    temps = [Path(p.temp_path) for p in file_parts]
     try:
+        if not file_parts:
+            return JSONResponse({"detail": "no file part in upload"}, status_code=400)
+        part = file_parts[0]
+        if part.name != "file":
+            return JSONResponse(
+                {"detail": "file part must be named 'file'"}, status_code=400
+            )
+        tmp = Path(part.temp_path)
+
         # tenant_id is a required form field at MVP (no auth session yet).
         try:
             tenant_id = str(uuid.UUID(fields.get("tenant_id", "").strip()))
@@ -123,6 +128,7 @@ async def create_upload(request: Request) -> JSONResponse:
             renamed = tmp.with_suffix(ext)
             os.replace(tmp, renamed)
             tmp = renamed
+            temps[0] = renamed
 
         size_bytes = tmp.stat().st_size
         sha256 = await run_in_threadpool(stream_sha256, tmp)
@@ -178,7 +184,8 @@ async def create_upload(request: Request) -> JSONResponse:
             status_code=201,
         )
     finally:
-        tmp.unlink(missing_ok=True)
+        for temp in temps:
+            temp.unlink(missing_ok=True)
 
 
 @router.get("/{upload_id}")
