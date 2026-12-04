@@ -42,6 +42,9 @@ class Rule:
     params: dict = field(default_factory=dict)
     llm_assist: bool = False
     prompt_template: str | None = None
+    # Block C: optional explicit control reference (e.g. "A.9.1.2"). When absent
+    # the report derives it from the rule id — see app/audit/report.py.
+    control: str | None = None
 
     def __post_init__(self) -> None:
         if self.check_type not in CHECK_TYPES:
@@ -83,6 +86,7 @@ def _parse_rule(standard: str, version: int, raw: dict) -> Rule:
         params=dict(raw.get("params") or {}),
         llm_assist=bool(raw.get("llm_assist", False)),
         prompt_template=raw.get("prompt_template"),
+        control=(str(raw["control"]).strip() if raw.get("control") else None),
     )
 
 
